@@ -21,6 +21,7 @@ successive epochs. A minute is a sleep minute when it lies entirely in a
 period of at least 5 minutes without posture change.
 
 It only classifies minutes: {doc}`kraepelin` builds sleep sessions out of
-them, with the same not-worn detection. The exceptions that depend on the
-VMC do not apply: the wrist angle alone decides. Restful sleep is still
-found from the filtered VMC, as the method has no notion of it.
+them, with the same not-worn detection. The sleep-score and average-VMC
+session checks do not apply, though an extreme VMC burst or walking steps
+still end a session immediately. Restful sleep is still found from the
+filtered VMC, as the method has no notion of it.

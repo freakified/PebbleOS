@@ -2280,7 +2280,8 @@ PBL_TEST(kraepelin_algorithm, step_activity_in_progress) {
 // Feed worn minutes, with the verdict of an external sleep classifier if not negative
 #define SLEEP_VERDICT_NONE (-1)
 
-static void prv_feed_sleep_minutes(int num_minutes, uint16_t vmc, int asleep) {
+static void prv_feed_sleep_minutes_with_steps(int num_minutes, uint16_t steps, uint16_t vmc,
+                                              int asleep) {
   time_t now = pbl_realtime();
   for (int i = 0; i < num_minutes; i++) {
     if (asleep != SLEEP_VERDICT_NONE) {
@@ -2288,13 +2289,27 @@ static void prv_feed_sleep_minutes(int num_minutes, uint16_t vmc, int asleep) {
     }
     // The orientation keeps changing, as it does on a wrist
     const uint8_t orientation = ((now / PBL_SEC_PER_MIN) % 2) ? 0x35 : 0x47;
-    pbl_kraepelin_activities_update(s_kalg_state, now, 0 /*steps*/, vmc, orientation,
+    pbl_kraepelin_activities_update(s_kalg_state, now, steps, vmc, orientation,
                                     false /*definitely_not_worn*/, 0 /*resting_calories*/,
                                     0 /*active_calories*/, 0 /*distance_mm*/,
                                     false /*shutting_down*/, prv_sleep_session_callback, nullptr);
     now += PBL_SEC_PER_MIN;
     pbl_realtime_set(now);
   }
+}
+
+static void prv_feed_sleep_minutes(int num_minutes, uint16_t vmc, int asleep) {
+  prv_feed_sleep_minutes_with_steps(num_minutes, 0 /*steps*/, vmc, asleep);
+}
+
+static int prv_count_sleep_sessions(void) {
+  int count = 0;
+  for (int i = 0; i < s_num_captured_sleep_sessions; i++) {
+    if (s_captured_sleep_sessions[i].activity == PBL_KRAEPELIN_ACTIVITY_SLEEP) {
+      count++;
+    }
+  }
+  return count;
 }
 
 static const KAlgTestSleepSession *prv_only_sleep_session(void) {
@@ -2368,5 +2383,36 @@ PBL_TEST(kraepelin_algorithm, sleep_verdict_is_one_shot) {
   prv_feed_sleep_minutes(20, SLEEP_VERDICT_AWAKE_VMC, true);
   prv_feed_sleep_minutes(150, SLEEP_VERDICT_AWAKE_VMC, SLEEP_VERDICT_NONE);
   pbl_test_assert(!prv_only_sleep_session());
+  prv_sleep_verdict_test_deinit();
+}
+
+// Walking steps end an external-classifier sleep session immediately and split two sessions,
+// while low step counts do not.
+PBL_TEST(kraepelin_algorithm, sleep_verdict_force_wake_steps) {
+  prv_sleep_verdict_test_init();
+  prv_feed_sleep_minutes(20, SLEEP_VERDICT_AWAKE_VMC, false);
+  prv_feed_sleep_minutes(45, SLEEP_VERDICT_AWAKE_VMC, true);
+  // A few stray steps below the walk threshold do not break the session
+  prv_feed_sleep_minutes_with_steps(1, 15, SLEEP_VERDICT_AWAKE_VMC, true);
+  prv_feed_sleep_minutes(45, SLEEP_VERDICT_AWAKE_VMC, true);
+  // Walking for a minute ends the first session even without 11 awake minutes
+  prv_feed_sleep_minutes_with_steps(1, WALK_STEPS_PER_MIN, SLEEP_VERDICT_AWAKE_VMC, false);
+  prv_feed_sleep_minutes(90, SLEEP_VERDICT_AWAKE_VMC, true);
+  prv_feed_sleep_minutes(30, SLEEP_VERDICT_AWAKE_VMC, false);
+
+  pbl_test_assert_eq(prv_count_sleep_sessions(), 2);
+  prv_sleep_verdict_test_deinit();
+}
+
+// An extreme VMC burst ends an external-classifier sleep session immediately and splits sessions.
+PBL_TEST(kraepelin_algorithm, sleep_verdict_force_wake_vmc) {
+  prv_sleep_verdict_test_init();
+  prv_feed_sleep_minutes(20, SLEEP_VERDICT_AWAKE_VMC, false);
+  prv_feed_sleep_minutes(90, SLEEP_VERDICT_AWAKE_VMC, true);
+  prv_feed_sleep_minutes(1, 10001, false);
+  prv_feed_sleep_minutes(90, SLEEP_VERDICT_AWAKE_VMC, true);
+  prv_feed_sleep_minutes(30, SLEEP_VERDICT_AWAKE_VMC, false);
+
+  pbl_test_assert_eq(prv_count_sleep_sessions(), 2);
   prv_sleep_verdict_test_deinit();
 }

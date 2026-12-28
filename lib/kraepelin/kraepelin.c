@@ -139,6 +139,7 @@ typedef struct {
 // Sleep detection structures
 // The data for each minute that we use for computing sleep
 typedef struct {
+  uint16_t steps;
   uint16_t vmc;
   uint8_t orientation;
   bool definitely_not_worn;
@@ -183,6 +184,9 @@ typedef struct {
   // If the VMC is greater than this for even 1 minute, we assume we are awake
   uint16_t force_wake_minute_vmc;
 
+  // If the step count is at least this for even 1 minute, we assume we are awake
+  uint16_t force_wake_minute_steps;
+
   // If we see at least this many "sleep minutes", the sleep has started
   uint16_t min_sleep_minutes;
 
@@ -216,6 +220,7 @@ typedef struct {
 static const KAlgSleepParams KALG_SLEEP_PARAMS = {
   .force_wake_minute_score = 8000,
   .force_wake_minute_vmc = 10000,
+  .force_wake_minute_steps = 40,
   .min_sleep_minutes = 5,
 
   .max_wake_minute_early_offset = 60,
@@ -1623,9 +1628,10 @@ static void prv_deep_sleep_update(struct pbl_kraepelin *alg_state, time_t sample
 // called at the beginning of prv_sleep_activity_update().
 // @return true if we have enough data to compute the score for this minute
 static bool prv_sleep_activity_update_stats(struct pbl_kraepelin *alg_state, time_t utc_now,
-                                            uint16_t vmc, uint8_t orientation,
-                                            bool definitely_not_worn, uint32_t *score_ret,
-                                            time_t *sample_utc_ret, bool *is_sleep_minute_ret) {
+                                            uint16_t steps, uint16_t vmc, uint8_t orientation,
+                                            bool definitely_not_worn, uint16_t *scored_steps_ret,
+                                            uint32_t *score_ret, time_t *sample_utc_ret,
+                                            bool *is_sleep_minute_ret) {
   // Handy access to some variables
   const KAlgSleepParams *params = &alg_state->sleep_params;
   KAlgSleepActivityState *state = &alg_state->sleep_state;
@@ -1638,6 +1644,7 @@ static bool prv_sleep_activity_update_stats(struct pbl_kraepelin *alg_state, tim
     state->num_history_entries--;
   }
   state->minute_history[state->num_history_entries++] = (KAlgSleepMinute){
+    .steps = steps,
     .vmc = vmc,
     .orientation = orientation,
     .definitely_not_worn = definitely_not_worn,
@@ -1654,12 +1661,14 @@ static bool prv_sleep_activity_update_stats(struct pbl_kraepelin *alg_state, tim
   // Compute the sleep score for the target minute and see if it's a sleep minute
   // The minute we are computing the score for *starts* at KALG_SLEEP_HALF_WIDTH + 1
   time_t sample_utc = utc_now - ((KALG_SLEEP_HALF_WIDTH + 1) * PBL_SEC_PER_MIN);
+  uint16_t scored_steps = state->minute_history[KALG_SLEEP_HALF_WIDTH].steps;
   uint32_t score = prv_compute_sleep_score(state->minute_history, KALG_SLEEP_HALF_WIDTH);
   bool is_sleep_minute = (score <= params->max_sleep_minute_score);
   if (alg_state->sleep_minute_verdict != KAlgSleepMinuteVerdict_None) {
     is_sleep_minute = (alg_state->sleep_minute_verdict == KAlgSleepMinuteVerdict_Asleep);
   }
-  is_sleep_minute = is_sleep_minute && !not_worn;
+  is_sleep_minute =
+      is_sleep_minute && !not_worn && (scored_steps < params->force_wake_minute_steps);
 
   // ----------------------------------------------------------------------------------
   // Update stats
@@ -1681,6 +1690,7 @@ static bool prv_sleep_activity_update_stats(struct pbl_kraepelin *alg_state, tim
   state->last_sample_utc = sample_utc;
 
   // Return results
+  *scored_steps_ret = scored_steps;
   *score_ret = score;
   *sample_utc_ret = sample_utc;
   *is_sleep_minute_ret = is_sleep_minute;
@@ -1690,8 +1700,8 @@ static bool prv_sleep_activity_update_stats(struct pbl_kraepelin *alg_state, tim
 // ------------------------------------------------------------------------------------------
 // See if we should start a new sleep session or end the current one
 static void prv_sleep_activity_update_session_state(
-    struct pbl_kraepelin *alg_state, time_t sample_utc, uint16_t vmc, uint32_t score,
-    bool is_sleep_minute, unsigned minutes_since_sleep_started, bool shutting_down,
+    struct pbl_kraepelin *alg_state, time_t sample_utc, uint16_t scored_steps, uint16_t vmc,
+    uint32_t score, bool is_sleep_minute, unsigned minutes_since_sleep_started, bool shutting_down,
     pbl_kraepelin_session_cb_t sessions_cb, void *context, time_t *sleep_end_time,
     bool *reject_session) {
   // Handy access to some variables
@@ -1752,7 +1762,12 @@ static void prv_sleep_activity_update_session_state(
       *sleep_end_time =
           sample_utc - (state->current_stats.consecutive_awake_minutes * PBL_SEC_PER_MIN);
 
-    } else if (check_vmc && (vmc > params->force_wake_minute_vmc)) {
+    } else if (scored_steps >= params->force_wake_minute_steps) {
+      // Walking in this minute means the user is awake
+      *sleep_end_time = sample_utc;
+      KALG_LOG("Cycle ended because steps were too high for this minute");
+
+    } else if (vmc > params->force_wake_minute_vmc) {
       // VMC for this minute is way too high
       *sleep_end_time = sample_utc;
       KALG_LOG("Cycle ended because VMC was too high for this minute");
@@ -1796,15 +1811,16 @@ static void prv_sleep_activity_update_session_state(
 
 // ------------------------------------------------------------------------------------------
 // Process the minute data for sleep detection
-static void prv_sleep_activity_update(struct pbl_kraepelin *alg_state, time_t utc_now, uint16_t vmc,
-                                      uint8_t orientation, bool definitely_not_worn,
-                                      bool shutting_down, pbl_kraepelin_session_cb_t sessions_cb,
-                                      void *context) {
+static void prv_sleep_activity_update(struct pbl_kraepelin *alg_state, time_t utc_now,
+                                      uint16_t steps, uint16_t vmc, uint8_t orientation,
+                                      bool definitely_not_worn, bool shutting_down,
+                                      pbl_kraepelin_session_cb_t sessions_cb, void *context) {
   // Handy access to some variables
   const KAlgSleepParams *params = &alg_state->sleep_params;
   KAlgSleepActivityState *state = &alg_state->sleep_state;
 
   // Update stats that we keep in our state variables and compute the score for this minute
+  uint16_t scored_steps = 0;
   uint32_t score = 0;
   time_t sample_utc = 0;
   bool is_sleep_minute = false;
@@ -1814,9 +1830,9 @@ static void prv_sleep_activity_update(struct pbl_kraepelin *alg_state, time_t ut
     // because the sleep algorithm can only be run when we accumulated enough minutes. We
     // essentially run it with old data, but with the added constraint that we are shutting down.
     sample_utc = alg_state->sleep_state.last_sample_utc;
-  } else if (!prv_sleep_activity_update_stats(alg_state, utc_now, vmc, orientation,
-                                              definitely_not_worn, &score, &sample_utc,
-                                              &is_sleep_minute)) {
+  } else if (!prv_sleep_activity_update_stats(alg_state, utc_now, steps, vmc, orientation,
+                                              definitely_not_worn, &scored_steps, &score,
+                                              &sample_utc, &is_sleep_minute)) {
     return;
   }
 
@@ -1831,9 +1847,9 @@ static void prv_sleep_activity_update(struct pbl_kraepelin *alg_state, time_t ut
   bool reject_session;
   // ... Set non-zero if we detected the end of the current sleep session
   time_t sleep_end_time;
-  prv_sleep_activity_update_session_state(alg_state, sample_utc, vmc, score, is_sleep_minute,
-                                          minutes_since_sleep_started, shutting_down, sessions_cb,
-                                          context, &sleep_end_time, &reject_session);
+  prv_sleep_activity_update_session_state(
+      alg_state, sample_utc, scored_steps, vmc, score, is_sleep_minute, minutes_since_sleep_started,
+      shutting_down, sessions_cb, context, &sleep_end_time, &reject_session);
 
   // -------------------------------------------------------------------------------
   // If we've reached the end of a sleep cycle, validate the constraints of the session now
@@ -2080,8 +2096,8 @@ void pbl_kraepelin_activities_update(struct pbl_kraepelin *state, time_t utc_now
                              PBL_KRAEPELIN_ACTIVITY_RUN);
 
     // Pass onto the sleep detector
-    prv_sleep_activity_update(state, utc_now, vmc, orientation, definitely_not_worn, shutting_down,
-                              sessions_cb, context);
+    prv_sleep_activity_update(state, utc_now, steps, vmc, orientation, definitely_not_worn,
+                              shutting_down, sessions_cb, context);
   }
   state->sleep_minute_verdict = KAlgSleepMinuteVerdict_None;
 }

@@ -260,9 +260,9 @@ void pbl_kraepelin_activities_update(struct pbl_kraepelin *state, time_t utc_now
  *
  * The next pbl_kraepelin_activities_update() then takes @p asleep, not the sleep score, to tell
  * whether the minute that ended @ref PBL_KRAEPELIN_SLEEP_SCORE_LAG_M minutes before is a sleep
- * minute, and skips the VMC checks that end or reject a sleep session. Not-worn detection and
- * restful sleep, which keeps using the sleep score, are unchanged. It applies to that update
- * only.
+ * minute, and skips the sleep-score and average-VMC checks that end or reject a sleep session.
+ * Extreme VMC bursts, walking steps, not-worn detection and restful sleep, which keeps using the
+ * sleep score, still apply. It applies to that update only.
  *
  * @param state State passed to pbl_kraepelin_init().
  * @param asleep true if the minute is a sleep minute.

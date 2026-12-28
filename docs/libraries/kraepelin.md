@@ -251,8 +251,8 @@ VMC over the 4 minutes before and after it, is below the sleep threshold.
 
 With some exceptions:
 
-- A minute with an exceptionally high filtered VMC ends the session
-  immediately.
+- A minute with an exceptionally high VMC, filtered VMC, or walking step
+  count ends the session immediately.
 - In the first 60 minutes of a session, 14 non-sleep minutes in a row are
   needed to end it instead of 11.
 - If at least 80% of the minutes show slight movement, even below the
